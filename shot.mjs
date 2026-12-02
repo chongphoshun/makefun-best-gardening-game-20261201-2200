@@ -3,7 +3,7 @@
 // same command always produces the same four frames.
 // Usage: node shot.mjs [1 2 3 4]   (default: all four)
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdirSync, statSync } from 'node:fs';
+import { writeFileSync, mkdirSync, statSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -94,6 +94,13 @@ async function shoot() {
         ws.close();
         try { await fetch('http://127.0.0.1:' + PORT + '/json/close/' + target.id); } catch { /* ignore */ }
       }
+      // End-of-run summary: every frame present, total size at a glance.
+      const done = shots.map((n) => NAMES[n]);
+      for (const f of done) {
+        if (!existsSync(join(HERE, 'screenshots', f))) throw new Error('missing shot file: ' + f);
+      }
+      const total = done.reduce((s, f) => s + statSync(join(HERE, 'screenshots', f)).size, 0);
+      console.log('shots: ' + done.length + '/4, total ' + total + ' bytes (each < 262144)');
     } finally {
       chrome.kill('SIGKILL');
     }

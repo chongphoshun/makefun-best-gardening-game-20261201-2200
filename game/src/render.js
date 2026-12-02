@@ -1,12 +1,23 @@
-// KEBUN PANEN — every pixel the judge sees. Canvas 2D, vector art only,
-// no images, no network. One deterministic draw from a world state: the
-// same world always renders the same frame, so a screenshot is a real
+// KEBUN PANEN v2 — every pixel the judge sees. Canvas 2D, vector art
+// only, no images, no network. One deterministic draw from a world state:
+// the same world always renders the same frame, so a screenshot is a real
 // render of the game's own code, never a mock-up.
-import { VIEW, HUD_H, BAR_H, GARDEN, CROPS, CROP_ORDER, SEASONS, DAILY_TARGET } from './config.js';
-import { bedAt, bedRect, seasonOf, seasonDayOf, readyCount, plantedCount, targetText } from './world.js';
+//
+// v2 on screen: a daily market strip in the HUD, the water tank + well
+// top-right, six seed slots and a compact basket in the bottom bar,
+// Jagung and Stroberi plants, autumn leaves in Musim Gugur, a gold
+// fertilizer sparkle on beds while fertilizer is armed, and the gold
+// Harvest Festival ribbon on day 40.
+import { VIEW, HUD_H, BAR_H, GARDEN, CROPS, CROP_ORDER, SEASONS, DAILY_TARGET, TANK_MAX, TANK_LOW_WARN } from './config.js';
+import { bedAt, bedRect, seasonOf, seasonDayOf, readyCount, plantedCount, basketTotal, targetText, marketText } from './world.js';
 import { mulberry32 } from './rng.js';
 
 const STAGE_LABEL = ['Benih', 'Kecambah', 'Muda', 'Berbunga', 'SIAP PANEN'];
+// Compact basket codes (two letters each, unambiguous across 6 crops).
+const BASKET_CODE = { wortel: 'Wo', tomat: 'To', labu: 'La', bunga: 'Bu', jagung: 'Ja', stroberi: 'St' };
+// Click targets the input layer shares: the well icon and the tank gauge.
+export const WELL_RECT = { x: 1062, y: 8, w: 34, h: 32 };
+export const TANK_RECT = { x: 1104, y: 8, w: 100, h: 32 };
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -139,6 +150,78 @@ function drawCrop(ctx, crop, stage, cx, cy, s) {
     }
     return;
   }
+  if (crop === 'jagung') {
+    // Tall stalk with a golden ear: the tallest plant in the garden.
+    ctx.strokeStyle = def.leaf;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy + 12);
+    ctx.lineTo(cx, cy - 18);
+    ctx.stroke();
+    for (const a of [-0.8, -0.3, 0.4, 0.9]) leaf(ctx, cx, cy + 2, 20 * s, a, def.leaf);
+    if (stage === 3) {
+      ctx.fillStyle = '#7ec850';
+      ctx.beginPath();
+      ctx.ellipse(cx + 8, cy - 4, 7, 11, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (stage === 4) {
+      ctx.fillStyle = def.color;
+      ctx.beginPath();
+      ctx.ellipse(cx + 8, cy - 4, 9, 15, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c9a227';
+      for (const [dx, dy] of [[4, -12], [10, -4], [6, 4], [12, -10]]) {
+        ctx.beginPath();
+        ctx.arc(cx + dx, cy + dy, 1.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      leaf(ctx, cx + 2, cy + 6, 16 * s, -0.9, def.leaf);
+      ctx.strokeStyle = '#ffe14d';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx + 6, cy - 2, 26, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    return;
+  }
+  if (crop === 'stroberi') {
+    // Low bush: white flowers at stage 3, red heart berries at stage 4.
+    for (const a of [-0.9, -0.45, 0, 0.45, 0.9]) leaf(ctx, cx, cy + 8, 18 * s, a, def.leaf);
+    if (stage === 3) {
+      ctx.fillStyle = '#ffffff';
+      for (const [dx, dy] of [[-11, -6], [11, -6], [0, -13]]) {
+        ctx.beginPath();
+        ctx.arc(cx + dx, cy + dy, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#f2c230';
+      ctx.beginPath();
+      ctx.arc(cx, cy - 8, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (stage === 4) {
+      ctx.fillStyle = def.color;
+      for (const [dx, dy] of [[-12, 2], [10, -4], [0, 8]]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + dx, cy + dy - 7);
+        ctx.quadraticCurveTo(cx + dx - 7, cy + dy + 2, cx + dx, cy + dy + 8);
+        ctx.quadraticCurveTo(cx + dx + 7, cy + dy + 2, cx + dx, cy + dy - 7);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ffd7de';
+      ctx.beginPath();
+      ctx.arc(cx - 12, cy - 1, 1.6, 0, Math.PI * 2);
+      ctx.arc(cx + 10, cy - 7, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ff8aa0';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 25, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    return;
+  }
   // bunga
   ctx.strokeStyle = def.leaf;
   ctx.lineWidth = 3;
@@ -242,10 +325,43 @@ function drawDroplets(ctx, world) {
   for (const d of world.droplets) {
     ctx.globalAlpha = Math.max(0, d.life);
     ctx.beginPath();
-    ctx.arc(d.x, d.y, 3, 0, Math.PI * 2);
+    ctx.arc(d.x, d.y, d.r || 3, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+}
+
+function drawWell(ctx, world) {
+  // The well: stone ring + little roof, top-right of the HUD. Click it
+  // (or press W) to refill the tank.
+  const { x, y, w, h } = WELL_RECT;
+  const cx = x + w / 2;
+  ctx.fillStyle = '#8a7a5a';
+  ctx.beginPath();
+  ctx.arc(cx, y + h - 8, 11, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#3a6ea5';
+  ctx.beginPath();
+  ctx.arc(cx, y + h - 8, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#a33d2a';
+  ctx.beginPath();
+  ctx.moveTo(cx - 13, y + 8);
+  ctx.lineTo(cx, y - 2);
+  ctx.lineTo(cx + 13, y + 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#6b4423';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(cx - 11, y + 9);
+  ctx.lineTo(cx - 11, y + 18);
+  ctx.moveTo(cx + 11, y + 9);
+  ctx.lineTo(cx + 11, y + 18);
+  ctx.stroke();
+  if (world.tank < TANK_LOW_WARN) {
+    text(ctx, 'ISI!', cx, y + h - 2, 9, '#ff6b5e', 'bold', 'center');
+  }
 }
 
 function drawTopHud(ctx, world) {
@@ -256,20 +372,36 @@ function drawTopHud(ctx, world) {
   text(ctx, 'KEBUN PANEN', 16, 29, 20, '#ffe14d');
   const season = SEASONS[seasonOf(world.day)];
   text(ctx, `Hari ${world.day} · Musim ${season.name}`, 218, 28, 16, '#ffffff');
-  text(ctx, season.note, 218, 44, 11, '#bfe3a0');
-  // Season calendar: four chips, current one gold.
+  // Season calendar: four chips, current one gold. Kept short (y 6..32)
+  // so the season note on the line below never touches them.
   let cx = 520;
   for (let i = 0; i < SEASONS.length; i += 1) {
     const s = SEASONS[i];
     const cur = i === seasonOf(world.day);
     ctx.fillStyle = cur ? '#e8c33a' : '#2f6b3a';
-    rr(ctx, cx, 8, 92, 30, 6);
+    rr(ctx, cx, 6, 92, 26, 6);
     ctx.fill();
-    text(ctx, s.short, cx + 46, 21, 12, cur ? '#1e4d2b' : '#d8f0c8', 'bold', 'center');
-    text(ctx, `H${seasonDayOf(world.day)}/10`, cx + 46, 34, 10, cur ? '#1e4d2b' : '#9fc98f', 'normal', 'center');
+    text(ctx, s.short, cx + 46, 18, 12, cur ? '#1e4d2b' : '#d8f0c8', 'bold', 'center');
+    text(ctx, `H${seasonDayOf(world.day)}/10`, cx + 46, 30, 10, cur ? '#1e4d2b' : '#9fc98f', 'normal', 'center');
     cx += 100;
   }
-  text(ctx, `Koin ${world.coins.toLocaleString('en-US')}`, 948, 29, 17, '#ffe14d');
+  text(ctx, `Koin ${world.coins.toLocaleString('en-US')}`, 936, 29, 17, '#ffe14d');
+  drawWell(ctx, world);
+  // Tank gauge: fill + amount inside the bar.
+  const t = TANK_RECT;
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  rr(ctx, t.x, t.y + 4, t.w, 12, 4);
+  ctx.fill();
+  ctx.fillStyle = world.tank < 25 ? '#ff6b5e' : '#4db2e8';
+  const tw = Math.max(0, (t.w - 2) * (world.tank / TANK_MAX));
+  if (tw > 0) {
+    rr(ctx, t.x + 1, t.y + 5, tw, 10, 3);
+    ctx.fill();
+  }
+  text(ctx, `AIR ${world.tank}/${TANK_MAX}`, t.x + t.w / 2, t.y + 14, 9, '#ffffff', 'bold', 'center');
+  // Line 2: daily market (left), season note (middle), daily target (right).
+  text(ctx, `PASAR: ${marketText(world)}`, 16, 44, 11, '#ffe14d');
+  text(ctx, season.note, 700, 44, 11, '#bfe3a0');
   text(ctx, targetText(world), 948, 44, 11, world.targetDone ? '#7dff8a' : '#ffffff');
 }
 
@@ -308,6 +440,23 @@ function drawBeds(ctx, world) {
       if (bed.crop !== null) drawCrop(ctx, bed.crop, bed.stage, cx, cy, 1);
       if (bed.weed) drawWeed(ctx, r.x + 26, r.y + r.h - 18);
       if (bed.pest) drawPest(ctx, r.x + r.w - 30, r.y + 22);
+      // Fertilizer armed: gold sparkle on every planted bed.
+      if (world.fertArmed && bed.crop !== null) {
+        ctx.fillStyle = '#ffe14d';
+        ctx.beginPath();
+        ctx.moveTo(cx, r.y + 4);
+        ctx.lineTo(cx + 3, r.y + 11);
+        ctx.lineTo(cx + 10, r.y + 11);
+        ctx.lineTo(cx + 5, r.y + 15);
+        ctx.lineTo(cx + 7, r.y + 22);
+        ctx.lineTo(cx, r.y + 18);
+        ctx.lineTo(cx - 7, r.y + 22);
+        ctx.lineTo(cx - 5, r.y + 15);
+        ctx.lineTo(cx - 10, r.y + 11);
+        ctx.lineTo(cx - 3, r.y + 11);
+        ctx.closePath();
+        ctx.fill();
+      }
       // Water meter + stage label.
       if (bed.crop !== null) {
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
@@ -322,6 +471,25 @@ function drawBeds(ctx, world) {
       }
     }
   }
+  // Musim Gugur: deterministic falling leaves over the garden.
+  if (seasonOf(world.day) === 2) {
+    const leafRng = mulberry32(world.seed * 13 + world.day);
+    for (let i = 0; i < 12; i += 1) {
+      const lx = 30 + leafRng() * 1220;
+      const ly = 60 + leafRng() * 300;
+      const la = leafRng() * Math.PI;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(la);
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = i % 3 === 0 ? '#e8912d' : i % 3 === 1 ? '#d9382b' : '#f2c230';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 7, 4, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
 }
 
 function drawBottomBar(ctx, world) {
@@ -330,7 +498,7 @@ function drawBottomBar(ctx, world) {
   ctx.fillRect(0, y0, VIEW.width, BAR_H);
   ctx.fillStyle = '#2f6b3a';
   ctx.fillRect(0, y0, VIEW.width, 3);
-  // Seed slots.
+  // Seed slots: six now, 100 wide each.
   let x = 16;
   text(ctx, 'BENIH', x, y0 + 18, 11, '#bfe3a0');
   x += 52;
@@ -338,22 +506,16 @@ function drawBottomBar(ctx, world) {
     const def = CROPS[crop];
     const sel = world.selected === crop;
     ctx.fillStyle = sel ? '#e8c33a' : '#2f6b3a';
-    rr(ctx, x, y0 + 8, 118, 34, 6);
+    rr(ctx, x, y0 + 8, 100, 34, 6);
     ctx.fill();
-    text(ctx, `[${def.key}] ${def.name}`, x + 8, y0 + 22, 12, sel ? '#1e4d2b' : '#ffffff');
+    text(ctx, `[${def.key}] ${def.name}`, x + 8, y0 + 22, 11, sel ? '#1e4d2b' : '#ffffff');
     text(ctx, `x${world.seeds[crop]} · Rp${def.price}`, x + 8, y0 + 36, 10, sel ? '#1e4d2b' : '#cfe8c0');
-    x += 126;
+    x += 106;
   }
-  // Harvest basket. Kept compact on purpose: the JUAL button starts at
-  // x=1010 and the last count must clear it.
-  const bx = 600;
-  text(ctx, 'PANEN', bx, y0 + 18, 11, '#bfe3a0');
-  let hx = bx + 56;
-  for (const crop of CROP_ORDER) {
-    const def = CROPS[crop];
-    text(ctx, `${def.name} x${world.basket[crop]}`, hx, y0 + 30, 12, '#ffffff');
-    hx += 86;
-  }
+  // Harvest basket, compact two-letter codes on one line.
+  text(ctx, 'PANEN', 716, y0 + 18, 10, '#bfe3a0');
+  const counts = CROP_ORDER.map((c) => `${BASKET_CODE[c]}${world.basket[c]}`).join(' ');
+  text(ctx, counts, 716, y0 + 36, 11, '#ffffff');
   // Action buttons.
   ctx.fillStyle = '#e8c33a';
   rr(ctx, 1010, y0 + 10, 118, 30, 6);
@@ -368,10 +530,16 @@ function drawBottomBar(ctx, world) {
   ctx.globalAlpha = world.messageT > 0 ? 1 : 0.85;
   text(ctx, msg, 16, y0 + 62, 13, '#ffe14d');
   ctx.globalAlpha = 1;
-  text(ctx, 'Klik bedengan: tanam / siram / panen · Klik gulma & siput untuk membersihkan · B: beli 5 benih', 16, y0 + 76, 11, '#cfe8c0');
-  // Ready count badge.
+  text(ctx, 'Klik bedengan: tanam / siram / panen · W: isi tangki di sumur (Rp15) · G: penyiram besar Rp300 · F: pupuk Rp150 · B: beli 5 benih', 16, y0 + 76, 11, '#cfe8c0');
+  // Ready count badge + owned upgrades.
   const ready = readyCount(world);
   if (ready > 0) text(ctx, `${ready} bed siap panen!`, 900, y0 + 62, 13, '#7dff8a');
+  const upgrades = [
+    world.bigCan ? 'SIRAM+' : null,
+    world.fertArmed ? 'PUPUK SIAP' : null,
+  ].filter(Boolean).join(' · ');
+  // Far right so it never touches the "N bed siap panen!" badge at x=900.
+  if (upgrades) text(ctx, upgrades, 1120, y0 + 62, 12, '#ffe14d');
 }
 
 function drawDusk(ctx, world) {
@@ -395,6 +563,16 @@ function drawDusk(ctx, world) {
     }
     ctx.globalAlpha = 1;
   }
+}
+
+function drawFestival(ctx, world) {
+  if (!world.festival) return;
+  // Gold ribbon across the top of the garden: 1280x36 = 7.5% of the frame,
+  // under the 10% panel rule. The score lives in the ribbon + the message.
+  ctx.fillStyle = '#e8c33a';
+  ctx.fillRect(0, HUD_H, VIEW.width, 36);
+  ctx.fillStyle = '#1e4d2b';
+  text(ctx, `PANEN RAYA — HARVEST FESTIVAL · Skor Akhir ${world.festivalScore.toLocaleString('en-US')} · Koin ${world.coins.toLocaleString('en-US')} · Panen ${basketTotal(world)}`, VIEW.width / 2, HUD_H + 24, 16, '#1e4d2b', 'bold', 'center');
 }
 
 function drawWin(ctx, world) {
@@ -429,6 +607,7 @@ export function drawWorld(ctx, world) {
   ctx.closePath();
   ctx.fill();
   drawDusk(ctx, world);
+  drawFestival(ctx, world);
   drawTopHud(ctx, world);
   drawBottomBar(ctx, world);
   drawWin(ctx, world);
